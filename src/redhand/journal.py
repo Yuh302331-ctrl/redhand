@@ -248,13 +248,18 @@ class Journal:
     def get_blob(self, blob_id: Optional[int]) -> Optional[bytes]:
         if blob_id is None:
             return None
-        row = self.conn.execute("SELECT content FROM blobs WHERE id=?", (blob_id,)).fetchone()
+        row = self.conn.execute(
+            "SELECT content, original_size, sha256 FROM blobs WHERE id=?", (blob_id,)
+        ).fetchone()
         if row is None:
             return None
         try:
-            return zlib.decompress(bytes(row["content"]))
+            content = zlib.decompress(bytes(row["content"]))
         except zlib.error as exc:
             raise JournalError(f"blob #{blob_id} is corrupted: {exc}") from None
+        if len(content) != row["original_size"] or sha256_bytes(content) != row["sha256"]:
+            raise JournalError(f"blob #{blob_id} is corrupted: content checksum or size mismatch")
+        return content
 
     # ------------------------------------------------------------- shadow
 

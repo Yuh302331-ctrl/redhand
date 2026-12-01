@@ -7,6 +7,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- Restores validate content-backed states even when size and timestamp match.
+- Restore paths are checked against the watched root, including parent links.
+- Writes stage and sync a temporary file before atomic replacement, preserving
+  the original if staging fails. Existing permission bits are retained.
+- Snapshot reads verify stored size and SHA-256 before restoring content.
+- Restoring older events records the actual shadow state in undo metadata.
+
+### Desktop 0.1.2
+- Added preview, confirmation, undo and redo for newly created text files.
+- Bound preview tokens to the folder, event, path and current content.
+- Added packaged checks for stale previews, token reuse, undo creation and redo.
+
+### Earlier fixes
 - **Data loss on `restore` while `watch` was running (Windows/any OS)**:
   restoring `--path` right after a file changed — before the watcher recorded
   it — picked up the stale `created` event and, following the "restore to

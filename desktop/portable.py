@@ -221,7 +221,10 @@ class Desk:
         if not self.preview or not self.preview.get("token") or self.selected is None:
             return
         if confirm is None:
-            confirm = lambda: messagebox.askokcancel("恢复到改动前？", "将使用左侧的旧版本替换当前文件。",
+            removes = self.preview.get("action") == "remove"
+            confirm = lambda: messagebox.askokcancel("撤销新增文件？" if removes else "恢复到改动前？",
+                                                    "将删除当前文件。删除也会进入记录，可以再恢复。" if removes
+                                                    else "将使用左侧的旧版本替换当前文件。",
                                                     icon="warning", parent=self.window)
         if not confirm():
             return
@@ -337,17 +340,19 @@ class Desk:
         header.pack(fill="x", pady=(0, 15))
         self.label(header, self.preview["path"], bg=WHITE, size=16, bold=True).pack(side="left")
         before, current = self.preview.get("before"), self.preview.get("current")
-        if before is None:
+        if not self.preview.get("token"):
             self.label(self.detail, self.preview.get("message", "暂无预览"), bg=WHITE, color=MUTED, wraplength=440).pack(anchor="w")
             return
         if before != current:
-            self.button(header, "恢复到改动前…", self.restore, primary=True).pack(side="right")
+            title = "撤销新增…" if self.preview.get("action") == "remove" else "恢复到改动前…"
+            self.button(header, title, self.restore, primary=True).pack(side="right")
         else:
             self.label(header, "当前已是此版本", bg=WHITE, color=TEAL).pack(side="right")
         cols = tk.Frame(self.detail, background=WHITE)
         cols.pack(fill="both", expand=True)
         cols.rowconfigure(0, weight=1)
         cols.columnconfigure((0, 1), weight=1, uniform="comparison")
+        before = before if before is not None else "文件在这次改动前不存在"
         current = current if current is not None else "文件当前不存在"
         for i, (title, text, other, color) in enumerate((("改动前", before, current, "#e3eeeb"), ("当前文件", current, before, "#f9eadc"))):
             panel = tk.Frame(cols, background=PAPER, highlightbackground="#dce1d9", highlightthickness=1)

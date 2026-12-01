@@ -7,6 +7,7 @@ import errno
 import hashlib
 import os
 import stat
+import tempfile
 import time
 from fnmatch import fnmatch
 from typing import Iterable, List, Optional, Union
@@ -173,48 +174,40 @@ def _is_reparse_link(path: str, st: os.stat_result) -> bool:
 
 
 def write_file_nofollow(path: str, data: bytes) -> None:
-    """Write bytes to `path` without following symlinks (or Windows junctions).
+    """Atomically replace `path` without following a link at the destination.
 
     A symlink/junction planted at `path` between journaling and restore is
-    removed and replaced by a regular file — journal content must never be
+    replaced by a regular file — journal content must never be
     written *through* a link to some other file. Non-regular targets (FIFOs,
     sockets, devices) are refused instead of opened: opening a named pipe
     with O_WRONLY would block until a reader appears.
     """
-    mode = None
+    mode = 0o644
     try:
         st = os.lstat(path)
-    except OSError:
+    except FileNotFoundError:
         st = None
     if st is not None:
         if stat.S_ISLNK(st.st_mode) or _is_reparse_link(path, st):
-            # POSIX: O_NOFOLLOW would ELOOP below; Windows: os.open resolves
-            # links by default, so pre-remove instead of writing through
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            pass  # os.replace replaces the link itself
         elif not stat.S_ISREG(st.st_mode):
             # FIFO/socket/device at the restore path: opening for write would
             # block or side-effect hardware — refuse cleanly instead
             raise OSError(errno.EINVAL, "refusing to write non-regular path", path)
         else:
             mode = stat.S_IMODE(st.st_mode)  # preserve permissions of the file we replace
+    fd, temporary = tempfile.mkstemp(prefix=".redhand-", dir=os.path.dirname(os.path.abspath(path)))
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            # a symlink appeared between lstat and open: replace it
-            os.remove(path)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-        else:
-            raise
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    if mode is not None:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
         try:
-            os.chmod(path, mode)
-        except OSError:
+            os.unlink(temporary)
+        except FileNotFoundError:
             pass
 
 

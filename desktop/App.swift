@@ -54,6 +54,11 @@ struct Preview: Decodable {
     let current: String?
     let token: String?
     let message: String?
+    let action: String?
+    let eventId: Int?
+
+    var removesFile: Bool { action == "remove" }
+    var restoreTitle: String { removesFile ? "撤销新增…" : "恢复到改动前…" }
 }
 
 struct Audit: Decodable {
@@ -284,7 +289,8 @@ final class DeskModel: ObservableObject {
     }
 
     func restore() async {
-        guard let folder = workspace, let event = selection, let token = preview?.token else { return }
+        guard let folder = workspace, let event = selection, let token = preview?.token,
+              preview?.eventId == event else { return }
         busy = true
         defer { busy = false }
         do {
@@ -349,11 +355,13 @@ struct DeskView: View {
         .task(id: (model.workspace?.root ?? "") + ":" + (model.selection.map(String.init) ?? "")) {
             await model.readPreview()
         }
-        .alert("恢复到改动前？", isPresented: $confirmRestore) {
+        .alert(model.preview?.removesFile == true ? "撤销新增文件？" : "恢复到改动前？", isPresented: $confirmRestore) {
             Button("取消", role: .cancel) {}
             Button("确认恢复") { Task { await model.restore() } }
         } message: {
-            Text("将使用左侧的旧版本替换 \(model.preview?.path ?? "该文件")。恢复也会进入改动记录。")
+            Text(model.preview?.removesFile == true
+                 ? "将删除 \(model.preview?.path ?? "该文件")。这次删除也会进入记录，可以再恢复。"
+                 : "将使用左侧的旧版本替换 \(model.preview?.path ?? "该文件")。恢复也会进入改动记录。")
         }
         .alert("操作未完成", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("好", role: .cancel) { model.error = nil }
@@ -482,14 +490,15 @@ struct DeskView: View {
                     Text(preview.path).font(.title2.weight(.semibold)).lineLimit(2)
                     Spacer()
                     if preview.token != nil && preview.before != preview.current {
-                        Button("恢复到改动前…") { confirmRestore = true }
-                            .buttonStyle(MainActionStyle()).disabled(model.busy)
+                        Button(preview.restoreTitle) { confirmRestore = true }
+                            .buttonStyle(MainActionStyle()).disabled(model.busy || preview.eventId != model.selection)
                             .accessibilityIdentifier("restoreVersion")
                     } else if preview.token != nil {
                         Label("当前已是此版本", systemImage: "checkmark.circle").foregroundStyle(teal)
                     }
                 }
-                if let before = preview.before {
+                if preview.token != nil {
+                    let before = preview.before ?? "文件在这次改动前不存在"
                     HStack(alignment: .top, spacing: 12) {
                         textPanel("改动前", text: before, other: preview.current ?? "", isCurrent: false)
                         textPanel("当前文件", text: preview.current ?? "文件当前不存在",
