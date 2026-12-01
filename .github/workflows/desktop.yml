@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: Yuh302331-ctrl/agenttrueup
-          ref: b0c051a73e6977946d66883dea5df54e1bed8d70
+          ref: 44f48073f2cf897adae615cd0a9fe8e8d957ae4d
           path: agenttrueup-source
           persist-credentials: false
       - uses: actions/setup-python@v5

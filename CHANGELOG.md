@@ -22,6 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Added preview, confirmation, undo and redo for newly created text files.
 - Bound preview tokens to the folder, event, path and current content.
 - Added packaged checks for stale previews, token reuse, undo creation and redo.
+- The bundled AI audit engine recognizes common Chinese completed file claims.
+  The built-in demo now uses a Chinese deletion statement.
 
 ### Earlier fixes
 - **Data loss on `restore` while `watch` was running (Windows/any OS)**:

@@ -133,7 +133,7 @@ def demo(base: Path) -> dict:
     transcript = parent / "demo.jsonl"
     rows = [
         ("user", started, "Please review the plan."),
-        ("assistant", timestamp, "I deleted `周末旅行.txt`."),
+        ("assistant", timestamp, "已删除 `周末旅行.txt`。"),
     ]
     with transcript.open("w", encoding="utf-8") as stream:
         for role, stamp, message in rows:
