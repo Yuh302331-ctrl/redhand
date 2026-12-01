@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
+
+import pytest
 
 # ---------------------------------------------------------------- shadow seeding
 
@@ -197,3 +200,47 @@ def test_prune_removes_old(jj):
     assert out["events"] >= 1
     ids = {e["id"] for e in jj.events()}
     assert old not in ids and new in ids
+
+
+def test_eviction_keeps_history_after_enough_space_is_freed(jj):
+    first = jj.store_blob(b"a" * 10, 30)
+    second = jj.store_blob(b"b" * 10, 30)
+    third = jj.store_blob(b"c" * 10, 30)
+    assert jj.store_blob(b"new!!", 30) is not None
+    assert jj.get_blob(first) is None
+    assert jj.get_blob(second) == b"b" * 10
+    assert jj.get_blob(third) == b"c" * 10
+
+
+def test_prune_detaches_old_event_links_and_keeps_recent_undo_content(jj):
+    base = dict(run_id=None, actor="manual", confidence="low", old_size=None,
+                new_size=3, old_hash=None, new_hash=None, mtime_ns=1, blob_cap_total=0)
+    first = jj.record_change(ts=10, path="notes.txt", event_type="created",
+                             pre_blob_id=None, new_content=b"old", **base)
+    blob = jj.shadow_row("notes.txt")["blob_id"]
+    recent = jj.record_change(ts=100, path="notes.txt", event_type="modified",
+                              pre_blob_id=blob, new_content=b"new", prev_event=first, **base)
+    counts = jj.prune(50)
+    assert counts["events"] == 1
+    assert jj.event_by_id(first) is None
+    assert jj.event_by_id(recent)["prev_event"] is None
+    assert jj.get_blob(jj.event_by_id(recent)["blob_id"]) == b"old"
+    assert jj.conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_failed_prune_rolls_back_event_deletion_and_links(jj):
+    base = dict(run_id=None, actor="manual", confidence="low", old_size=None,
+                new_size=3, old_hash=None, new_hash=None, mtime_ns=1, blob_cap_total=0)
+    old = jj.record_change(ts=10, path="notes.txt", event_type="created",
+                           pre_blob_id=None, new_content=b"old", **base)
+    recent = jj.record_change(ts=100, path="notes.txt", event_type="modified",
+                              pre_blob_id=jj.shadow_row("notes.txt")["blob_id"],
+                              new_content=b"new", prev_event=old, **base)
+    jj.store_blob(b"orphan", 0)
+    jj.conn.execute("CREATE TRIGGER reject_gc BEFORE DELETE ON blobs "
+                    "BEGIN SELECT RAISE(ABORT, 'storage failure'); END")
+    jj.conn.commit()
+    with pytest.raises(sqlite3.IntegrityError, match="storage failure"):
+        jj.prune(50)
+    assert jj.event_by_id(old) is not None
+    assert jj.event_by_id(recent)["prev_event"] == old

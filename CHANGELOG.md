@@ -13,6 +13,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the original if staging fails. Existing permission bits are retained.
 - Snapshot reads verify stored size and SHA-256 before restoring content.
 - Restoring older events records the actual shadow state in undo metadata.
+- Snapshot eviction stops after freeing enough space for the incoming content.
+- Pruning detaches links to expired events and commits maintenance atomically.
 
 ### Desktop 0.1.2
 - Added preview, confirmation, undo and redo for newly created text files.

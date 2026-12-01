@@ -89,7 +89,7 @@ def preview(root: Path, journal: Journal, event_id: int) -> dict:
     except UnicodeDecodeError:
         return {"path": event["path"], "message": "这条记录包含无法预览的文件格式。"}
     content_hash = hashlib.sha256(current).hexdigest() if current is not None else None
-    identity = [str(root), event["id"], event["path"], event["event"], content_hash]
+    identity = [str(root), event["id"], event["ts"], event["path"], event["event"], content_hash]
     token = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
     return {"path": event["path"], "before": before, "current": after, "token": token,
             "action": "remove" if created else "write", "eventId": event["id"]}
