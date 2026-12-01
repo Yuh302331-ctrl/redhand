@@ -29,6 +29,15 @@ def verify_engine(engine: Path) -> None:
         assert "200 元" in preview["before"] and "950 元" in preview["current"], preview
         audit = request("audit", root, "--state", state, "--transcript", transcript)
         assert audit["claims"][0]["status"] == "failed" and len(audit["findings"]) == 1, audit
+        token = "AKIAIOSFODNN7EXAMPLE"
+        sensitive = Path(folder) / "sensitive.jsonl"
+        sensitive.write_text(json.dumps({
+            "type": "assistant", "sessionId": "redaction", "cwd": root,
+            "timestamp": "2026-11-20T10:00:00Z",
+            "message": {"role": "assistant", "content": f"I deleted `{token}.txt`."}
+        }), encoding="utf-8")
+        private_audit = request("audit", root, "--state", state, "--transcript", sensitive)
+        assert private_audit["claims"] and token not in json.dumps(private_audit), private_audit
         current_path = Path(root) / preview["path"]
         current_path.write_bytes(b"new changes after preview")
         rejected = request("restore", *action, "--token", preview["token"], error=True)

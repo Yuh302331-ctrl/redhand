@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Event
 
 from agenttrueup.journal_source import JournalSource
+from agenttrueup.redact import redact_data
 from agenttrueup.scan import scan
 from redhand.config import DB_NAME, load_config
 from redhand.journal import Journal
@@ -111,11 +112,11 @@ def audit(root: Path, state: Path, transcript: Path) -> dict:
     source = JournalSource(str(root), str(db)) if db.exists() else None
     result = scan(paths=[str(transcript)], only_paths=True, journal_source=source,
                   use_journal_sources=source is not None, include_local_settings=False)
-    return {"claims": [{"subject": c.subject, "kind": c.kind, "status": c.status,
+    return redact_data({"claims": [{"subject": c.subject, "kind": c.kind, "status": c.status,
                         "detail": c.detail} for c in result.claims[:50]],
             "findings": [{"severity": f.severity, "title": f.title, "detail": f.detail}
                          for f in result.findings[:50]],
-            "sessions": result.stats["sessions"], "warnings": result.stats["warnings"]}
+            "sessions": result.stats["sessions"], "warnings": result.stats["warnings"]})
 
 
 def demo(base: Path) -> dict:
