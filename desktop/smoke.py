@@ -122,11 +122,29 @@ def verify_portable(desk_type, result_path: Path) -> None:
                 wait_for(window, lambda: app.preview is not None)
                 assert app.preview["before"] == "first version\n", app.preview
                 assert app.preview["current"] == "second version\n", app.preview
+                created_file = project / "created.txt"
+                created_file.write_bytes(b"new text file\n")
+                wait_for(window, lambda: any(row["path"] == "created.txt" for row in app.events))
+                created = next(row for row in app.events if row["path"] == "created.txt")
+                app.select(created["id"])
+                wait_for(window, lambda: app.preview and app.preview.get("action") == "remove")
+                assert find_button(app.body, "撤销新增…") is not None
+                app.restore(confirm=lambda: False)
+                assert created_file.read_bytes() == b"new text file\n"
+                app.restore(confirm=lambda: True)
+                wait_for(window, lambda: not app.busy and not created_file.exists())
+                removed = next(row for row in app.events
+                               if row["path"] == "created.txt" and row["isRestore"])
+                app.select(removed["id"])
+                wait_for(window, lambda: app.preview and app.preview.get("action") == "write")
+                app.restore(confirm=lambda: True)
+                wait_for(window, lambda: not app.busy and created_file.exists())
+                assert created_file.read_bytes() == b"new text file\n"
                 click(app, "暂停")
                 assert app.watch is None and not (project / ".whodunit").exists()
             finally:
                 app.close()
-        result_path.write_text("PASS: window, demo, audit, restore, real folder, pause.\n", encoding="utf-8")
+        result_path.write_text("PASS: window, demo, audit, restore, real folder, undo creation, redo, pause.\n", encoding="utf-8")
     except Exception:
         result_path.write_text(traceback.format_exc(), encoding="utf-8")
         raise
