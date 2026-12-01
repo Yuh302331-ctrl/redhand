@@ -113,24 +113,29 @@ def sha256_file(path: str) -> Optional[str]:
 
 
 def safe_hash(path: str, size_limit: int) -> Optional[str]:
-    """Hash a path WITHOUT ever opening a non-regular target.
-
-    Symlinks are resolved first: if the target is not a regular file
-    (FIFO/socket/device/missing) or exceeds size_limit, return None instead
-    of opening it — opening a named pipe would block forever.
-    """
+    """Hash a regular target within the limit, checking the opened descriptor."""
     try:
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode):
-            try:
-                st = os.stat(path)  # follow the link
-            except OSError:
-                return None
+        st = os.stat(path)
         if not stat.S_ISREG(st.st_mode) or st.st_size > size_limit:
             return None
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or opened.st_size > size_limit:
+                return None
+            digest = hashlib.sha256()
+            remaining = size_limit
+            while True:
+                chunk = stream.read(min(CHUNK, remaining + 1))
+                if not chunk:
+                    return digest.hexdigest()
+                remaining -= len(chunk)
+                if remaining < 0:
+                    return None
+                digest.update(chunk)
     except OSError:
         return None
-    return sha256_file(path)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -155,10 +160,19 @@ def is_probably_text(path: str) -> bool:
     return True
 
 
-def read_file_bytes(path: str) -> Optional[bytes]:
+def read_file_bytes(path: str, size_limit: Optional[int] = None) -> Optional[bytes]:
     try:
-        with open(path, "rb") as f:
-            return f.read()
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or (size_limit is not None and st.st_size > size_limit):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or (size_limit is not None and opened.st_size > size_limit):
+                return None
+            data = stream.read() if size_limit is None else stream.read(size_limit + 1)
+            return data if size_limit is None or len(data) <= size_limit else None
     except OSError:
         return None
 

@@ -11,10 +11,9 @@ Every restore is itself recorded as an ordinary change (actor 'redhand'),
 which keeps the undo chain intact: undoing the restore-event redoes the
 original change.
 
-Writes go through `write_file_nofollow`: a symlink planted over the path
-between journaling and restore is replaced by a regular file instead of
-redirecting journal content to whatever the link points at. Files that are
-not shadow-tracked cannot be restored and are reported as such.
+Writes go through `write_file_nofollow`, which stages content in the same
+directory and atomically replaces the destination. Parent paths are checked
+against the watched root. Content recovery requires a retained snapshot.
 """
 
 from __future__ import annotations
@@ -57,7 +56,11 @@ def _restore_path(root: str, path: str) -> str:
     root = os.path.realpath(root)
     candidate = os.path.join(root, path.replace("/", os.sep))
     parent = os.path.realpath(os.path.dirname(candidate))
-    if os.path.commonpath([root, parent]) != root:
+    try:
+        contained = os.path.commonpath([root, parent]) == root
+    except ValueError:
+        contained = False
+    if not contained:
         raise RestoreError(f"restore path points outside the watched root: {path!r}")
     return candidate
 

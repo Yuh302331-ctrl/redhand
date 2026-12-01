@@ -165,3 +165,26 @@ def test_atomic_write_preserves_permissions(tmp_path):
     write_file_nofollow(str(path), b"new")
     assert path.read_bytes() == b"new"
     assert path.stat().st_mode == mode
+
+
+def test_hash_checks_open_file_after_stale_path_metadata(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from redhand.util import safe_hash
+
+    path = tmp_path / "growing.txt"
+    path.write_bytes(b"now too large")
+    stale = SimpleNamespace(st_mode=path.stat().st_mode, st_size=1)
+    monkeypatch.setattr(os, "stat", lambda *_args, **_kwargs: stale)
+    monkeypatch.setattr(os, "lstat", lambda *_args, **_kwargs: stale)
+    assert safe_hash(str(path), 5) is None
+
+
+def test_bounded_content_read_accepts_empty_and_rejects_oversize(tmp_path):
+    from redhand.util import read_file_bytes
+
+    path = tmp_path / "notes.txt"
+    path.write_bytes(b"")
+    assert read_file_bytes(str(path), 0) == b""
+    path.write_bytes(b"large")
+    assert read_file_bytes(str(path), 4) is None
+    assert read_file_bytes(str(path), 5) == b"large"

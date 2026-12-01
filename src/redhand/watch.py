@@ -20,7 +20,6 @@ import os
 import signal
 import threading
 import sqlite3
-import stat as _stat
 import sys
 import time
 from dataclasses import dataclass, field
@@ -36,7 +35,6 @@ from .util import (
     Palette,
     fmt_clock,
     human_size,
-    is_probably_text,
     read_file_bytes,
     safe_hash,
     write_file_nofollow,
@@ -177,22 +175,14 @@ class Watcher:
         size is just the link-path length, so gating on it would happily read
         a multi-GB target into memory. Only regular files within the blob
         limit are ever opened; FIFOs/sockets/devices are never opened."""
+        data = read_file_bytes(abs_path, self.cfg.blob_limit)
+        if data is None or b"\x00" in data:
+            return None
         try:
-            st = os.lstat(abs_path)
-            if _stat.S_ISLNK(st.st_mode):
-                try:
-                    tst = os.stat(abs_path)  # follow the link
-                except OSError:
-                    return None
-                if not _stat.S_ISREG(tst.st_mode) or tst.st_size > self.cfg.blob_limit:
-                    return None
-            elif not _stat.S_ISREG(st.st_mode) or st.st_size > self.cfg.blob_limit:
-                return None
-        except OSError:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
             return None
-        if not is_probably_text(abs_path):
-            return None
-        return read_file_bytes(abs_path)
+        return data
 
     def _acquire_lock(self):
         if not (_HAVE_FCNTL or _HAVE_MSVCRT):  # pragma: no cover
