@@ -136,3 +136,45 @@ def test_describe_outcome_text():
     assert "DRY RUN" in describe_outcome(o)
     o = RestoreOutcome(1, 2, "x.txt", "recreated", 10, dry_run=False)
     assert "recreated" in describe_outcome(o) and "DRY" not in describe_outcome(o)
+
+
+def test_restore_refuses_same_size_edit_with_preserved_timestamp(root):
+    path = os.path.join(root, "notes.txt")
+    with Journal(root) as journal:
+        event = seed_file(journal, root, "notes.txt", "saved")
+        stamp = os.stat(path)
+        write(path, "newer")
+        os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        with pytest.raises(RestoreError, match="unrecorded changes"):
+            restore_event(journal, root, event)
+        assert open(path, "rb").read() == b"newer"
+        assert not journal.event_by_id(event)["restored"]
+
+
+@pytest.mark.parametrize("relative", ["../outside.txt", "/outside.txt", "sub/../../outside.txt"])
+def test_restore_refuses_paths_outside_root(root, relative):
+    with Journal(root) as journal:
+        event = seed_file(journal, root, "inside.txt", "saved")
+        journal.conn.execute("UPDATE events SET path=? WHERE id=?", (relative, event))
+        journal.conn.commit()
+        with pytest.raises(RestoreError, match="outside|relative"):
+            restore_event(journal, root, event, force=True)
+        assert open(os.path.join(root, "inside.txt")).read() == "saved"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX directory symlinks")
+def test_restore_refuses_parent_redirected_outside_root(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "notes.txt"
+    victim.write_text("keep this", encoding="utf-8")
+    with Journal(str(root)) as journal:
+        event = seed_file(journal, str(root), "sub/notes.txt", "saved")
+        (root / "sub/notes.txt").unlink()
+        (root / "sub").rmdir()
+        (root / "sub").symlink_to(outside, target_is_directory=True)
+        with pytest.raises(RestoreError, match="outside"):
+            restore_event(journal, str(root), event, force=True)
+        assert victim.read_text(encoding="utf-8") == "keep this"

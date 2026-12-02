@@ -7,6 +7,7 @@ import errno
 import hashlib
 import os
 import stat
+import tempfile
 import time
 from fnmatch import fnmatch
 from typing import Iterable, List, Optional, Union
@@ -112,24 +113,29 @@ def sha256_file(path: str) -> Optional[str]:
 
 
 def safe_hash(path: str, size_limit: int) -> Optional[str]:
-    """Hash a path WITHOUT ever opening a non-regular target.
-
-    Symlinks are resolved first: if the target is not a regular file
-    (FIFO/socket/device/missing) or exceeds size_limit, return None instead
-    of opening it — opening a named pipe would block forever.
-    """
+    """Hash a regular target within the limit, checking the opened descriptor."""
     try:
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode):
-            try:
-                st = os.stat(path)  # follow the link
-            except OSError:
-                return None
+        st = os.stat(path)
         if not stat.S_ISREG(st.st_mode) or st.st_size > size_limit:
             return None
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or opened.st_size > size_limit:
+                return None
+            digest = hashlib.sha256()
+            remaining = size_limit
+            while True:
+                chunk = stream.read(min(CHUNK, remaining + 1))
+                if not chunk:
+                    return digest.hexdigest()
+                remaining -= len(chunk)
+                if remaining < 0:
+                    return None
+                digest.update(chunk)
     except OSError:
         return None
-    return sha256_file(path)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -154,10 +160,19 @@ def is_probably_text(path: str) -> bool:
     return True
 
 
-def read_file_bytes(path: str) -> Optional[bytes]:
+def read_file_bytes(path: str, size_limit: Optional[int] = None) -> Optional[bytes]:
     try:
-        with open(path, "rb") as f:
-            return f.read()
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or (size_limit is not None and st.st_size > size_limit):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or (size_limit is not None and opened.st_size > size_limit):
+                return None
+            data = stream.read() if size_limit is None else stream.read(size_limit + 1)
+            return data if size_limit is None or len(data) <= size_limit else None
     except OSError:
         return None
 
@@ -173,48 +188,40 @@ def _is_reparse_link(path: str, st: os.stat_result) -> bool:
 
 
 def write_file_nofollow(path: str, data: bytes) -> None:
-    """Write bytes to `path` without following symlinks (or Windows junctions).
+    """Atomically replace `path` without following a link at the destination.
 
     A symlink/junction planted at `path` between journaling and restore is
-    removed and replaced by a regular file — journal content must never be
+    replaced by a regular file — journal content must never be
     written *through* a link to some other file. Non-regular targets (FIFOs,
     sockets, devices) are refused instead of opened: opening a named pipe
     with O_WRONLY would block until a reader appears.
     """
-    mode = None
+    mode = 0o644
     try:
         st = os.lstat(path)
-    except OSError:
+    except FileNotFoundError:
         st = None
     if st is not None:
         if stat.S_ISLNK(st.st_mode) or _is_reparse_link(path, st):
-            # POSIX: O_NOFOLLOW would ELOOP below; Windows: os.open resolves
-            # links by default, so pre-remove instead of writing through
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+            pass  # os.replace replaces the link itself
         elif not stat.S_ISREG(st.st_mode):
             # FIFO/socket/device at the restore path: opening for write would
             # block or side-effect hardware — refuse cleanly instead
             raise OSError(errno.EINVAL, "refusing to write non-regular path", path)
         else:
             mode = stat.S_IMODE(st.st_mode)  # preserve permissions of the file we replace
+    fd, temporary = tempfile.mkstemp(prefix=".redhand-", dir=os.path.dirname(os.path.abspath(path)))
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            # a symlink appeared between lstat and open: replace it
-            os.remove(path)
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-        else:
-            raise
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    if mode is not None:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
         try:
-            os.chmod(path, mode)
-        except OSError:
+            os.unlink(temporary)
+        except FileNotFoundError:
             pass
 
 

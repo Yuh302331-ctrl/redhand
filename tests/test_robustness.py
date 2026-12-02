@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import zlib
 
 import pytest
 
@@ -21,6 +22,18 @@ from redhand.restore import RestoreError, restore_event
 from redhand.scanner import scan_tree
 from redhand.util import Palette, PatternSet, safe_hash
 from helpers import seed_file, write
+
+
+def test_valid_compressed_blob_with_wrong_content_is_refused(tmp_path):
+    with Journal(str(tmp_path)) as journal:
+        event = seed_file(journal, str(tmp_path), "notes.txt", "saved")
+        outcome = restore_event(journal, str(tmp_path), event)
+        blob = journal.event_by_id(outcome.new_event_id)["blob_id"]
+        journal.conn.execute("UPDATE blobs SET content=? WHERE id=?", (zlib.compress(b"wrong"), blob))
+        journal.conn.commit()
+        with pytest.raises(RestoreError, match="corrupted"):
+            restore_event(journal, str(tmp_path), outcome.new_event_id)
+        assert not (tmp_path / "notes.txt").exists()
 
 
 def make_watcher(jroot, journal, cfg, **kw):

@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import Event
 
 from agenttrueup.journal_source import JournalSource
+from agenttrueup.redact import redact_data
 from agenttrueup.scan import scan
 from redhand.config import DB_NAME, load_config
 from redhand.journal import Journal
@@ -78,30 +79,32 @@ def preview(root: Path, journal: Journal, event_id: int) -> dict:
     if not event:
         raise ValueError("找不到这条改动。")
     path = safe_path(root, event["path"])
-    if event["event"] not in {"modified", "deleted"}:
-        return {"path": event["path"], "message": "这是新增文件，没有改动前的版本。"}
-    previous = journal.get_blob(event["blob_id"])
-    if previous is None or len(previous) > PREVIEW_LIMIT:
+    created = event["event"] == "created"
+    previous = None if created else journal.get_blob(event["blob_id"])
+    if not created and (previous is None or len(previous) > PREVIEW_LIMIT):
         return {"path": event["path"], "message": "这条记录没有可预览的旧文本。"}
     current = read_current(path)
     try:
-        before = previous.decode("utf-8")
+        before = previous.decode("utf-8") if previous is not None else None
         after = current.decode("utf-8") if current is not None else None
     except UnicodeDecodeError:
         return {"path": event["path"], "message": "这条记录包含无法预览的文件格式。"}
-    token = hashlib.sha256(current).hexdigest() if current is not None else "missing"
-    return {"path": event["path"], "before": before, "current": after, "token": token}
+    content_hash = hashlib.sha256(current).hexdigest() if current is not None else None
+    identity = [str(root), event["id"], event["ts"], event["path"], event["event"], content_hash]
+    token = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return {"path": event["path"], "before": before, "current": after, "token": token,
+            "action": "remove" if created else "write", "eventId": event["id"]}
 
 
 def restore(root: Path, state: Path, event_id: int, token: str) -> dict:
     cfg = load_config(str(root))
     with journal_for(root, state) as journal:
         current = preview(root, journal, event_id)
-        if current.get("token") != token:
+        if not token or current.get("token") != token:
             raise ValueError("文件在预览后发生了变化。请重新查看再恢复。")
         outcome = restore_event(journal, str(root), event_id, blob_cap_total=cfg.blob_total,
                                 hash_limit=cfg.hash_limit)
-        return {"path": outcome.path, "new_event_id": outcome.new_event_id}
+        return {"path": outcome.path, "new_event_id": outcome.new_event_id, "action": outcome.action}
 
 
 def audit(root: Path, state: Path, transcript: Path) -> dict:
@@ -109,11 +112,11 @@ def audit(root: Path, state: Path, transcript: Path) -> dict:
     source = JournalSource(str(root), str(db)) if db.exists() else None
     result = scan(paths=[str(transcript)], only_paths=True, journal_source=source,
                   use_journal_sources=source is not None, include_local_settings=False)
-    return {"claims": [{"subject": c.subject, "kind": c.kind, "status": c.status,
+    return redact_data({"claims": [{"subject": c.subject, "kind": c.kind, "status": c.status,
                         "detail": c.detail} for c in result.claims[:50]],
             "findings": [{"severity": f.severity, "title": f.title, "detail": f.detail}
                          for f in result.findings[:50]],
-            "sessions": result.stats["sessions"], "warnings": result.stats["warnings"]}
+            "sessions": result.stats["sessions"], "warnings": result.stats["warnings"]})
 
 
 def demo(base: Path) -> dict:
@@ -131,7 +134,7 @@ def demo(base: Path) -> dict:
     transcript = parent / "demo.jsonl"
     rows = [
         ("user", started, "Please review the plan."),
-        ("assistant", timestamp, "I deleted `周末旅行.txt`."),
+        ("assistant", timestamp, "已删除 `周末旅行.txt`。"),
     ]
     with transcript.open("w", encoding="utf-8") as stream:
         for role, stamp, message in rows:
@@ -151,15 +154,18 @@ def main() -> None:
     parser.add_argument("--event", type=int)
     parser.add_argument("--token")
     parser.add_argument("--transcript", type=Path)
+    parser.add_argument("--once", action="store_true", help="Record one watch cycle and exit.")
     args = parser.parse_args()
     root = args.path.resolve()
     try:
         if args.action == "demo":
             result = demo(root)
         else:
-            state = args.state
+            if not root.is_dir():
+                raise ValueError("选择的文件夹不存在或无法访问。")
+            state = args.state.resolve() if args.state else root / ".whodunit"
             if args.action == "watch":
-                record(root, state, once=False)
+                record(root, state, once=args.once)
                 result = {}
             elif args.action == "changes":
                 result = list_changes(root, state)

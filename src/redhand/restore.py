@@ -11,10 +11,9 @@ Every restore is itself recorded as an ordinary change (actor 'redhand'),
 which keeps the undo chain intact: undoing the restore-event redoes the
 original change.
 
-Writes go through `write_file_nofollow`: a symlink planted over the path
-between journaling and restore is replaced by a regular file instead of
-redirecting journal content to whatever the link points at. Files that are
-not shadow-tracked cannot be restored and are reported as such.
+Writes go through `write_file_nofollow`, which stages content in the same
+directory and atomically replaces the destination. Parent paths are checked
+against the watched root. Content recovery requires a retained snapshot.
 """
 
 from __future__ import annotations
@@ -28,7 +27,7 @@ from . import actors as _actors
 from . import config as _config
 from . import scanner as _scanner
 from .journal import Journal, JournalError
-from .util import human_size, safe_hash, write_file_nofollow
+from .util import human_size, safe_hash, sha256_bytes, write_file_nofollow
 
 
 class RestoreError(RuntimeError):
@@ -49,6 +48,23 @@ def restorable_events(journal: Journal, limit: int = 50) -> List[dict]:
     return journal.events(restorable_only=True, order="DESC", limit=limit)
 
 
+def _restore_path(root: str, path: str) -> str:
+    """Keep journal paths and existing parent links inside the watched root."""
+    if (not path or os.path.isabs(path) or os.path.splitdrive(path)[0]
+            or "\x00" in path or any(part in ("", ".", "..") for part in path.split("/"))):
+        raise RestoreError(f"restore path must be relative to the watched root: {path!r}")
+    root = os.path.realpath(root)
+    candidate = os.path.join(root, path.replace("/", os.sep))
+    parent = os.path.realpath(os.path.dirname(candidate))
+    try:
+        contained = os.path.commonpath([root, parent]) == root
+    except ValueError:
+        contained = False
+    if not contained:
+        raise RestoreError(f"restore path points outside the watched root: {path!r}")
+    return candidate
+
+
 def _ensure_fresh(
     journal: Journal,
     path: str,
@@ -65,10 +81,8 @@ def _ensure_fresh(
     even delete the file outright. Comparison rules:
 
     * disk missing + shadow missing -> consistent, proceed;
-    * size AND mtime_ns match the shadow -> fresh, proceed;
-    * otherwise content decides: if both hashes are available they must
-      match; when a hash is unavailable (size-only tracked file, or the
-      disk file cannot be hashed) the recorded size must match.
+    * content-backed states are checked by hash even when metadata matches;
+    * size-only tracked files use the recorded size as the available signal.
       (An mtime-only difference is not a data hazard: same content,
       different timestamp.)
 
@@ -81,24 +95,29 @@ def _ensure_fresh(
     row = journal.shadow_row(path)
     try:
         st = os.lstat(abs_path)
-    except OSError:
+    except FileNotFoundError:
         st = None
+    except OSError as exc:
+        raise RestoreError(f"cannot check {path}: {exc}") from None
     disk_desc = f"{st.st_size} bytes" if st is not None else "missing"
     row_desc = f"{row['size']} bytes" if row is not None else "missing"
 
     if st is None and row is None:
         return  # gone on disk, gone from the shadow: nothing unrecorded
     if st is not None and row is not None:
-        if row["size"] == st.st_size and row["mtime_ns"] == st.st_mtime_ns:
-            return
-        disk_sha = safe_hash(abs_path, hash_limit)
-        if disk_sha is not None and row["sha256"]:
-            if disk_sha == row["sha256"]:
+        expected = row["sha256"]
+        if expected is None and row["blob_id"] is not None:
+            try:
+                content = journal.get_blob(row["blob_id"])
+            except JournalError as exc:
+                raise RestoreError(str(exc)) from None
+            if content is not None:
+                expected = sha256_bytes(content)
+        if expected is not None:
+            if safe_hash(abs_path, hash_limit) == expected:
                 return  # same content, timestamp merely touched
-        elif disk_sha is None or row["sha256"] is None:
-            # size-only tracking (or unhashable): size is the best signal
-            if row["size"] == st.st_size:
-                return
+        elif row["size"] == st.st_size:
+            return  # no recorded content hash for this size-only state
     raise RestoreError(
         f"{path} has unrecorded changes (disk: {disk_desc}; journal shadow: "
         f"{row_desc}) — let watch complete a cycle first, or pass --force "
@@ -121,7 +140,7 @@ def restore_event(
         raise RestoreError(f"no such event: #{event_id}")
     journal.get_or_create_actor(_actors.ACTOR_SELF)
     path = event["path"]
-    abs_path = os.path.join(os.path.abspath(root), path.replace("/", os.sep))
+    abs_path = _restore_path(root, path)
     etype = event["event"]
     _ensure_fresh(journal, path, abs_path, force, hash_limit)
 
@@ -173,8 +192,8 @@ def restore_event(
     existed = os.path.lexists(abs_path)
     row = journal.shadow_row(path)
     pre_blob = row["blob_id"] if row else None
-    os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
     try:
+        os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
         write_file_nofollow(abs_path, content)
     except OSError as exc:
         raise RestoreError(f"cannot write {path}: {exc}") from None
@@ -183,10 +202,10 @@ def restore_event(
         ts=_now(), run_id=run_id, path=path,
         event_type=_scanner.EVENT_MODIFIED if existed else _scanner.EVENT_CREATED,
         actor=_actors.ACTOR_SELF, confidence=_actors.CONF_HIGH,
-        old_size=event["new_size"] if existed else None,
+        old_size=row["size"] if existed and row else None,
         new_size=len(content),
-        old_hash=event["new_hash"] if existed else None,
-        new_hash=event["old_hash"],
+        old_hash=row["sha256"] if existed and row else None,
+        new_hash=sha256_bytes(content),
         mtime_ns=st.st_mtime_ns,
         pre_blob_id=pre_blob,
         new_content=content,

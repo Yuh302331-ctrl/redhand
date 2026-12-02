@@ -218,9 +218,14 @@ class Journal:
             ).fetchall()
             if not rows:
                 break  # only shadow-backed blobs remain; stop
-            freed += sum(int(r["original_size"]) for r in rows)
+            victims = []
+            for row in rows:
+                victims.append(row["id"])
+                freed += int(row["original_size"])
+                if freed >= need:
+                    break
             self.conn.execute(
-                f"DELETE FROM blobs WHERE id IN ({','.join(str(r['id']) for r in rows)})"
+                f"DELETE FROM blobs WHERE id IN ({','.join(str(blob_id) for blob_id in victims)})"
             )
 
     def store_blob(self, data: bytes, cap_total: int) -> Optional[int]:
@@ -248,13 +253,18 @@ class Journal:
     def get_blob(self, blob_id: Optional[int]) -> Optional[bytes]:
         if blob_id is None:
             return None
-        row = self.conn.execute("SELECT content FROM blobs WHERE id=?", (blob_id,)).fetchone()
+        row = self.conn.execute(
+            "SELECT content, original_size, sha256 FROM blobs WHERE id=?", (blob_id,)
+        ).fetchone()
         if row is None:
             return None
         try:
-            return zlib.decompress(bytes(row["content"]))
+            content = zlib.decompress(bytes(row["content"]))
         except zlib.error as exc:
             raise JournalError(f"blob #{blob_id} is corrupted: {exc}") from None
+        if len(content) != row["original_size"] or sha256_bytes(content) != row["sha256"]:
+            raise JournalError(f"blob #{blob_id} is corrupted: content checksum or size mismatch")
+        return content
 
     # ------------------------------------------------------------- shadow
 
@@ -505,23 +515,27 @@ class Journal:
     # ------------------------------------------------------------- maintenance
 
     def prune(self, before_ts: float) -> Dict[str, int]:
-        cur = self.conn.execute("DELETE FROM events WHERE ts < ?", (before_ts,))
-        events_n = cur.rowcount
-        cur = self.conn.execute(
-            "DELETE FROM blobs WHERE id NOT IN ("
-            "  SELECT blob_id FROM shadow WHERE blob_id IS NOT NULL"
-            "  UNION SELECT blob_id FROM events WHERE blob_id IS NOT NULL)"
-        )
-        blobs_n = cur.rowcount
-        cur = self.conn.execute(
-            "DELETE FROM actors WHERE name NOT IN (SELECT DISTINCT actor FROM events)"
-        )
-        actors_n = cur.rowcount
-        cur = self.conn.execute(
-            "DELETE FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?", (before_ts,)
-        )
-        runs_n = cur.rowcount
-        self.conn.commit()
+        with self.conn:
+            self.conn.execute(
+                "UPDATE events SET prev_event=NULL WHERE prev_event IN "
+                "(SELECT id FROM events WHERE ts < ?)", (before_ts,)
+            )
+            cur = self.conn.execute("DELETE FROM events WHERE ts < ?", (before_ts,))
+            events_n = cur.rowcount
+            cur = self.conn.execute(
+                "DELETE FROM blobs WHERE id NOT IN ("
+                "  SELECT blob_id FROM shadow WHERE blob_id IS NOT NULL"
+                "  UNION SELECT blob_id FROM events WHERE blob_id IS NOT NULL)"
+            )
+            blobs_n = cur.rowcount
+            cur = self.conn.execute(
+                "DELETE FROM actors WHERE name NOT IN (SELECT DISTINCT actor FROM events)"
+            )
+            actors_n = cur.rowcount
+            cur = self.conn.execute(
+                "DELETE FROM runs WHERE ended_at IS NOT NULL AND ended_at < ?", (before_ts,)
+            )
+            runs_n = cur.rowcount
         return {"events": events_n, "blobs": blobs_n, "actors": actors_n, "runs": runs_n}
 
     def vacuum(self) -> None:

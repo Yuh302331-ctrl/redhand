@@ -74,15 +74,17 @@ framework / eBPF), which is out of scope for a zero-dependency tool.
   (msvcrt.locking watcher, PowerShell process snapshot, junction-aware walk,
   backslash-normalized path queries) with known gaps: attribution on Windows
   cannot verify agent working directories the way lsof does, and
-  `write_file_nofollow` cannot rely on `O_NOFOLLOW` (absent on Windows), so
-  planted links/junctions are pre-removed best-effort instead.
+  atomic replacement and file permission behavior depend on the target
+  filesystem and Windows sharing rules.
 - **Editors/agents**: signatures are data, not code — new agents are a
   `config.json` edit, no release needed.
 
 ## Security notes
 
-- Restores and enforced reverts write with `O_NOFOLLOW`; a symlink planted
-  over a path is *replaced*, never written through.
+- Restores and enforced reverts stage and sync content before atomic
+  replacement. Existing destination links are replaced at the directory entry.
+- Restores check parent paths against the watched root and validate retained
+  snapshot size and SHA-256 before writing.
 - The journal DB is plain SQLite inside the watched tree (`.whodunit/`); it is
   in the default ignore list so redhand never journals itself. Anyone with
   filesystem access can read it — treat `.whodunit/` as sensitive if your
